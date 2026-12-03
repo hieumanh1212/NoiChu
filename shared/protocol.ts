@@ -9,12 +9,15 @@ export interface Settings {
   strictTone: boolean;
   /** Số lần mỗi người được bác bỏ chữ của đối thủ trong một ván */
   challenges: number;
+  /** Chữ phải có trong từ điển (hoặc được đối thủ duyệt) */
+  dictionary: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   turnTime: 20,
   strictTone: true,
   challenges: 2,
+  dictionary: true,
 };
 
 export const TURN_TIMES = [10, 15, 20, 30, 45, 60] as const;
@@ -30,6 +33,10 @@ export const LIMITS = {
   /** Người ra chữ đầu tiên được thêm thời gian để nghĩ */
   firstTurnBonus: 10_000,
   reconnectGrace: 30_000,
+  /** Thời gian đối thủ duyệt chữ; hết giờ coi như không duyệt */
+  appealTime: 15_000,
+  /** Bị từ chối duyệt thì còn ít nhất chừng này thời gian để nối chữ khác */
+  minResumeTime: 5_000,
 } as const;
 
 export interface PlayerView {
@@ -56,6 +63,13 @@ export interface RoundResult {
   reason: EndReason;
 }
 
+/** Chữ không có trong từ điển đang chờ đối thủ duyệt (đồng hồ lượt tạm dừng) */
+export interface AppealView {
+  by: string;
+  text: string;
+  endsAt: number;
+}
+
 export interface RoomView {
   code: string;
   hostId: string | null;
@@ -71,6 +85,7 @@ export interface RoomView {
   /** Giờ server lúc gửi, để client bù lệch đồng hồ */
   now: number;
   result: RoundResult | null;
+  appeal: AppealView | null;
 }
 
 export type ChatKind = 'chat' | 'system' | 'join' | 'leave';
@@ -92,6 +107,10 @@ export type ClientMsg =
   | { t: 'play'; text: string }
   | { t: 'challenge' }
   | { t: 'surrender' }
+  /** Nhờ đối thủ duyệt một chữ không có trong từ điển */
+  | { t: 'appeal'; text: string }
+  /** Đối thủ trả lời: chữ có nghĩa hay không */
+  | { t: 'judge'; accept: boolean }
   | { t: 'chat'; text: string }
   | { t: 'ping' };
 
@@ -99,8 +118,8 @@ export type ServerMsg =
   | { t: 'welcome'; you: string; room: RoomView }
   | { t: 'room'; room: RoomView }
   | { t: 'chat'; msg: ChatMsg }
-  /** Chữ vừa gửi không hợp lệ (chỉ gửi cho người vừa nối) */
-  | { t: 'rejected'; text: string; reason: string }
+  /** Chữ vừa gửi không hợp lệ (chỉ gửi cho người vừa nối). appealable: được nhờ đối thủ duyệt */
+  | { t: 'rejected'; text: string; reason: string; appealable?: boolean }
   | { t: 'error'; code: ErrorCode; message: string };
 
 export const ROOM_CODE_RE = /^[A-Z0-9]{4,8}$/;

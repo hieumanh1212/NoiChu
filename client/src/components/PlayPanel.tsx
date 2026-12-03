@@ -3,12 +3,14 @@ import type { RoomView } from '../../../shared/protocol';
 import { STARTERS } from '../../../shared/starters';
 import { composePlay, lastSyllable } from '../../../shared/text';
 import type { GameActions, Rejection } from '../lib/useGame';
+import { Countdown } from './Countdown';
 
 interface Props {
   room: RoomView;
   you: string | null;
   rejection: Rejection | null;
   actions: GameActions;
+  offset: number;
 }
 
 function WaitingPanel({ room }: { room: RoomView }) {
@@ -25,12 +27,53 @@ function WaitingPanel({ room }: { room: RoomView }) {
   );
 }
 
-export function PlayPanel({ room, you, rejection, actions }: Props) {
-  if (room.turnId !== you) return <WaitingPanel room={room} />;
-  return <MyTurn room={room} you={you} rejection={rejection} actions={actions} />;
+/** Chữ không có trong từ điển đang chờ duyệt: người nhờ thì chờ, đối thủ thì bấm duyệt */
+function AppealPanel({ room, you, actions, offset }: Omit<Props, 'rejection'>) {
+  const appeal = room.appeal!;
+  const asker = room.players.find((p) => p.id === appeal.by);
+  const timer = <span className="appeal-timer">⏱ <Countdown endsAt={appeal.endsAt} offset={offset} /></span>;
+  if (appeal.by === you) {
+    return (
+      <section className="play waiting">
+        <span className="dots"><i /><i /><i /></span>
+        <span>Đang chờ đối thủ duyệt chữ <b>“{appeal.text}”</b>… {timer}</span>
+      </section>
+    );
+  }
+  return (
+    <section className="play mine appeal">
+      <p>
+        {asker?.name ?? 'Đối thủ'} nối chữ <b className="appeal-word">“{appeal.text}”</b> (không có trong từ điển).
+        <br />Chữ này có nghĩa không? {timer}
+      </p>
+      <div className="play-actions">
+        <button className="btn primary" onClick={() => actions.judge(true)}>✔ Có nghĩa</button>
+        <button className="btn danger" onClick={() => actions.judge(false)}>✘ Không có nghĩa</button>
+      </div>
+    </section>
+  );
 }
 
-function TurnActions({ room, you, actions }: Omit<Props, 'rejection'>) {
+export function PlayPanel(props: Props) {
+  if (props.room.appeal) return <AppealPanel {...props} />;
+  if (props.room.turnId !== props.you) return <WaitingPanel room={props.room} />;
+  return <MyTurn {...props} />;
+}
+
+function RejectionNote({ rejection, onAppeal }: { rejection: Rejection; onAppeal: (text: string) => void }) {
+  return (
+    <div className="rejection">
+      <p key={rejection.id} className="error shake">⚠ {rejection.reason}</p>
+      {rejection.appealable && (
+        <button className="btn small" onClick={() => onAppeal(rejection.text)}>
+          🙋 Chữ này có nghĩa — nhờ đối thủ duyệt
+        </button>
+      )}
+    </div>
+  );
+}
+
+function TurnActions({ room, you, actions }: Omit<Props, 'rejection' | 'offset'>) {
   const last = room.chain.at(-1);
   const me = room.players.find((p) => p.id === you);
   const left = me?.challengesLeft ?? 0;
@@ -90,7 +133,7 @@ function MyTurn({ room, you, rejection, actions }: Props) {
         />
         <button className="btn primary" type="submit" disabled={!text.trim()}>Nối</button>
       </form>
-      {rejection && <p key={rejection.id} className="error shake">⚠ {rejection.reason}</p>}
+      {rejection && <RejectionNote key={rejection.id} rejection={rejection} onAppeal={actions.appeal} />}
       <TurnActions room={room} you={you} actions={actions} />
     </section>
   );

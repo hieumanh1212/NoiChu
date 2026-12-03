@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Game } from '../server/src/game';
 import { LIMITS, type RoomView, type ServerMsg } from '../shared/protocol';
 
+/** Từ điển nhỏ cho test */
+const DICT = new Set(['trời mưa', 'mưa rào', 'mưa mưa', 'trời gió', 'trời nắng', 'rào chắn', 'phùn phùn']);
+
 function setup() {
   const inbox = new Map<string, ServerMsg[]>();
   const game = new Game(
@@ -13,6 +16,7 @@ function setup() {
       },
     },
     () => 0, // người vào đầu tiên luôn đi trước → kết quả xác định
+    (syls) => DICT.has(syls.join(' ')),
   );
   const msgs = (id: string) => inbox.get(id) ?? [];
   const last = <T extends ServerMsg['t']>(id: string, t: T) =>
@@ -130,12 +134,12 @@ describe('bác bỏ', () => {
   it('bác bỏ thì đối thủ phải nối lại, không được dùng lại chữ cũ', () => {
     const { game, room, last } = started();
     game.handle('a', { t: 'play', text: 'trời mưa' });
-    game.handle('b', { t: 'play', text: 'mưa xyz' });
+    game.handle('b', { t: 'play', text: 'mưa rào' });
     game.handle('a', { t: 'challenge' });
     expect(room().chain.map((c) => c.text)).toEqual(['trời mưa']);
     expect(room().turnId).toBe('b');
     expect(room().players.find((p) => p.id === 'a')?.challengesLeft).toBe(1);
-    game.handle('b', { t: 'play', text: 'mưa xyz' });
+    game.handle('b', { t: 'play', text: 'mưa rào' });
     expect(last('b', 'rejected')?.reason).toContain('đã được dùng');
   });
 
@@ -177,5 +181,83 @@ describe('mất kết nối', () => {
     game.join('b', 'Bình', '🐶', false);
     expect(room().phase).toBe('playing');
     expect(room().players.every((p) => p.connected)).toBe(true);
+  });
+});
+
+describe('chữ phải có nghĩa', () => {
+  /** a ra "trời mưa", b nối "mưa phùn" (không có trong từ điển test) */
+  function outsideDict() {
+    const s = started();
+    s.game.handle('a', { t: 'play', text: 'trời mưa' });
+    s.game.handle('b', { t: 'play', text: 'mưa phùn' });
+    return s;
+  }
+
+  it('chữ không có trong từ điển bị từ chối nhưng được nhờ duyệt', () => {
+    const { last, room } = outsideDict();
+    expect(last('b', 'rejected')).toMatchObject({ reason: '"mưa phùn" không có trong từ điển.', appealable: true });
+    expect(room().chain).toHaveLength(1);
+  });
+
+  it('nhờ duyệt: đồng hồ dừng, đối thủ đồng ý thì chữ được nối và phòng nhớ luôn', () => {
+    const { game, room } = outsideDict();
+    game.handle('b', { t: 'appeal', text: 'mưa phùn' });
+    expect(room().appeal).toMatchObject({ by: 'b', text: 'mưa phùn' });
+    vi.advanceTimersByTime(14_000); // quá thời gian lượt 20s tính từ lúc bắt đầu lượt nhưng chưa hết giờ duyệt
+    game.handle('b', { t: 'judge', accept: true }); // người nhờ không tự duyệt được
+    expect(room().appeal).not.toBeNull();
+    game.handle('a', { t: 'judge', accept: true });
+    expect(room().appeal).toBeNull();
+    expect(room().chain.map((c) => c.text)).toEqual(['trời mưa', 'mưa phùn']);
+    expect(room().turnId).toBe('a');
+    // Chữ đã duyệt được nhớ: ván sau nối thẳng không cần duyệt
+    game.handle('a', { t: 'surrender' });
+    game.handle('a', { t: 'next' });
+    game.handle('a', { t: 'play', text: 'mưa phùn' });
+    expect(room().chain.map((c) => c.text)).toEqual(['mưa phùn']);
+  });
+
+  it('đối thủ không duyệt thì phải nối chữ khác, không nhờ duyệt lại được', () => {
+    const { game, room, last } = outsideDict();
+    game.handle('b', { t: 'appeal', text: 'mưa phùn' });
+    game.handle('a', { t: 'judge', accept: false });
+    expect(room().appeal).toBeNull();
+    expect(room().turnId).toBe('b');
+    expect(room().phase).toBe('playing');
+    game.handle('b', { t: 'play', text: 'mưa phùn' });
+    expect(last('b', 'rejected')?.appealable).toBe(false);
+    game.handle('b', { t: 'appeal', text: 'mưa phùn' });
+    expect(last('b', 'rejected')?.reason).toContain('không duyệt');
+    game.handle('b', { t: 'play', text: 'mưa rào' });
+    expect(room().turnId).toBe('a');
+  });
+
+  it('bị từ chối duyệt vẫn còn ít nhất vài giây để nối tiếp', () => {
+    const { game, room } = outsideDict();
+    vi.advanceTimersByTime(19_000);
+    game.handle('b', { t: 'appeal', text: 'mưa phùn' });
+    game.handle('a', { t: 'judge', accept: false });
+    vi.advanceTimersByTime(LIMITS.minResumeTime - 100);
+    expect(room().phase).toBe('playing');
+    vi.advanceTimersByTime(200);
+    expect(room().result).toMatchObject({ loserId: 'b', reason: 'timeout' });
+  });
+
+  it('đối thủ không trả lời thì coi như không duyệt', () => {
+    const { game, room } = outsideDict();
+    game.handle('b', { t: 'appeal', text: 'mưa phùn' });
+    vi.advanceTimersByTime(LIMITS.appealTime);
+    expect(room().appeal).toBeNull();
+    expect(room().turnId).toBe('b');
+  });
+
+  it('chủ phòng tắt kiểm tra từ điển thì nối gì cũng được', () => {
+    const { game, room } = setup();
+    game.join('a', 'An', '🐱', true);
+    game.join('b', 'Bình', '🐶', false);
+    game.handle('a', { t: 'settings', settings: { dictionary: false } });
+    game.handle('a', { t: 'start' });
+    game.handle('a', { t: 'play', text: 'trời xyz' });
+    expect(room().chain.map((c) => c.text)).toEqual(['trời xyz']);
   });
 });

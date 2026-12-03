@@ -79,7 +79,7 @@ export function GameScreen({ code, create, profile, onLeave }: Props) {
         ) : (
           <>
             <ChainView room={room} you={you} />
-            {room.phase === 'playing' && <PlayPanel room={room} you={you} rejection={state.rejection} actions={actions} />}
+            {room.phase === 'playing' && <PlayPanel room={room} you={you} rejection={state.rejection} actions={actions} offset={state.offset} />}
             {room.phase === 'roundEnd' && <RoundEnd room={room} you={you} onNext={actions.next} onLobby={actions.toLobby} />}
           </>
         )}

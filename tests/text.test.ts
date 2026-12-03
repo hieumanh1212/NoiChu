@@ -58,6 +58,16 @@ describe('checkPlay', () => {
     expect(checkPlay('múa lân', 'trời mưa', used, false).ok).toBe(true);
   });
 
+  it('kiểm tra nghĩa: không có trong từ điển thì được nhờ duyệt', () => {
+    const isWord = (syls: string[]) => syls.join(' ') === 'mưa rào';
+    expect(checkPlay('mưa rào', 'trời mưa', used, true, isWord).ok).toBe(true);
+    expect(checkPlay('mưa phùn', 'trời mưa', used, true, isWord)).toEqual({
+      ok: false, reason: '"mưa phùn" không có trong từ điển.', appeal: { phrase: 'mưa phùn', key: 'mưa phun:f' },
+    });
+    // Sai luật thì báo lỗi luật, không cho nhờ duyệt
+    expect(checkPlay('rào phùn', 'trời mưa', used, true, isWord)).not.toHaveProperty('appeal');
+  });
+
   it('không cho dùng lại cụm đã có', () => {
     const r = checkPlay('mưa rào', 'trời mưa', new Set(['mưa rao:f']), true);
     expect(r).toEqual({ ok: false, reason: '"mưa rào" đã được dùng trong ván này.' });

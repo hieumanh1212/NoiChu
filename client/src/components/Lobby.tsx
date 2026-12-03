@@ -49,6 +49,10 @@ function SettingsForm({ settings, editable, onSettings }: { settings: Settings; 
         </select>
       </label>
       <label className="check">
+        <input type="checkbox" disabled={!editable} checked={settings.dictionary} onChange={(e) => onSettings({ dictionary: e.target.checked })} />
+        <span>Chữ phải có nghĩa <small className="muted">(kiểm tra từ điển; chữ ngoài từ điển thì nhờ đối thủ duyệt)</small></span>
+      </label>
+      <label className="check">
         <input type="checkbox" disabled={!editable} checked={settings.strictTone} onChange={(e) => onSettings({ strictTone: e.target.checked })} />
         <span>Phải khớp cả dấu <small className="muted">(“mưa” → “mưa…”, không được “múa…”)</small></span>
       </label>
@@ -84,6 +88,7 @@ function Rules() {
       <ul>
         <li>Mỗi lượt nhập một cụm <b>2 tiếng</b>, tiếng đầu phải là tiếng cuối của cụm trước. Ví dụ: <i>trời mưa → mưa rào → rào chắn…</i></li>
         <li>Chỉ cần gõ tiếng thứ hai, tiếng đầu đã được điền sẵn.</li>
+        <li>Chữ phải <b>có nghĩa</b>: được kiểm tra bằng từ điển ~48.000 từ. Chữ có nghĩa mà từ điển chưa có thì bấm <b>Nhờ đối thủ duyệt</b> (đồng hồ tạm dừng trong lúc chờ).</li>
         <li>Không được dùng lại cụm đã có trong ván.</li>
         <li>Hết giờ mà chưa nối được, hoặc bấm <b>Chịu thua</b> → thua ván, đối thủ được 1 điểm.</li>
         <li>Thấy đối thủ bịa chữ? Bấm <b>Bác bỏ</b> trong lượt của bạn để bắt họ nối lại.</li>

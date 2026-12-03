@@ -13,6 +13,7 @@ export interface Rejection {
   id: number;
   text: string;
   reason: string;
+  appealable: boolean;
 }
 
 export interface GameState {
@@ -45,7 +46,8 @@ function endSound(room: RoomView, you: string | null) {
 }
 
 function turnSound(prev: RoomView, room: RoomView, you: string | null) {
-  if (room.chain.length < prev.chain.length) sfx.challenge();
+  if (room.appeal && !prev.appeal && room.appeal.by !== you) sfx.yourTurn();
+  else if (room.chain.length < prev.chain.length) sfx.challenge();
   else if (room.turnId === you && prev.turnId !== you) sfx.yourTurn();
   else if (room.chain.length > prev.chain.length) sfx.played();
 }
@@ -55,10 +57,16 @@ function chatSound(msg: ChatMsg) {
   else if (msg.kind === 'chat') sfx.message();
 }
 
+/** Lượt chơi đã đổi (người đi, độ dài chuỗi, trạng thái duyệt) → bỏ thông báo lỗi cũ */
+function turnChanged(prev: RoomView | null, room: RoomView): boolean {
+  if (!prev) return true;
+  return prev.turnId !== room.turnId || prev.chain.length !== room.chain.length || !!prev.appeal !== !!room.appeal;
+}
+
 function applyRoom(s: GameState, room: RoomView): GameState {
   playSounds(s.room, room, s.you);
-  const turnChanged = s.room?.turnId !== room.turnId || s.room?.chain.length !== room.chain.length;
-  return { ...s, room, offset: room.now - Date.now(), rejection: turnChanged ? null : s.rejection };
+  const rejection = turnChanged(s.room, room) ? null : s.rejection;
+  return { ...s, room, offset: room.now - Date.now(), rejection };
 }
 
 function reduce(s: GameState, m: ServerMsg): GameState {
@@ -72,7 +80,7 @@ function reduce(s: GameState, m: ServerMsg): GameState {
       return { ...s, chat: [...s.chat.slice(-199), { ...m.msg, id: ++seq }] };
     case 'rejected':
       sfx.rejected();
-      return { ...s, rejection: { id: ++seq, text: m.text, reason: m.reason } };
+      return { ...s, rejection: { id: ++seq, text: m.text, reason: m.reason, appealable: !!m.appealable } };
     case 'error':
       return { ...s, error: m.message };
     default:
@@ -118,6 +126,8 @@ export function useGame(code: string, create: boolean, profile: Profile) {
       play: (text: string) => send({ t: 'play', text }),
       challenge: () => send({ t: 'challenge' }),
       surrender: () => send({ t: 'surrender' }),
+      appeal: (text: string) => send({ t: 'appeal', text }),
+      judge: (accept: boolean) => send({ t: 'judge', accept }),
       chat: (text: string) => send({ t: 'chat', text }),
       updateSettings: (settings: Partial<Settings>) => send({ t: 'settings', settings }),
     }),

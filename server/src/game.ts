@@ -12,7 +12,8 @@ import {
   type ServerMsg,
   type Settings,
 } from '../../shared/protocol';
-import { checkPlay } from '../../shared/text';
+import { checkPlay, phraseKey, splitPhrase, type PlayCheck } from '../../shared/text';
+import { inDictionary } from './dictionary';
 
 export interface Transport {
   /** Gửi tin cho 1 người chơi (bỏ qua nếu đang mất kết nối) */
@@ -32,6 +33,17 @@ interface Player {
 }
 
 type Timer = ReturnType<typeof setTimeout>;
+
+/** Chữ đang chờ đối thủ duyệt */
+interface Pending {
+  by: string;
+  phrase: string;
+  /** khóa chống trùng trong ván (theo cài đặt khớp dấu) */
+  key: string;
+  /** thời gian lượt còn lại lúc tạm dừng */
+  remaining: number;
+  endsAt: number;
+}
 
 const MSG_PER_SECOND = 20;
 
@@ -58,11 +70,19 @@ export class Game {
   private result: RoomView['result'] = null;
   private lastLoser: string | null = null;
   private turnTimer: Timer | null = null;
+  private pending: Pending | null = null;
+  private appealTimer: Timer | null = null;
+  /** Chữ đối thủ đã duyệt "có nghĩa" — phòng nhớ luôn (khóa phraseKey strict) */
+  private learned = new Set<string>();
+  /** Chữ đã bị từ chối duyệt trong ván này — không nhờ duyệt lại được */
+  private denied = new Set<string>();
 
   constructor(
     code: string,
     private transport: Transport,
     private rng: () => number = Math.random,
+    /** Từ điển: cụm (đã tách tiếng) có nghĩa không */
+    private dictionary: (syllables: string[]) => boolean = inDictionary,
   ) {
     this.code = code;
   }
@@ -147,7 +167,7 @@ export class Game {
 
   /** Hủy toàn bộ timer (khi Durable Object bị dọn dẹp) */
   dispose() {
-    this.clearTurnTimer();
+    this.stopTurn();
     for (const p of this.players.values()) if (p.leaveTimer) clearTimeout(p.leaveTimer);
   }
 
@@ -157,6 +177,7 @@ export class Game {
     this.hostId = null;
     this.settings = { ...DEFAULT_SETTINGS };
     this.lastLoser = null;
+    this.learned.clear();
     this.toLobby();
   }
 
@@ -175,6 +196,8 @@ export class Game {
       case 'play': return this.play(p, msg.text);
       case 'challenge': return this.challenge(p);
       case 'surrender': return this.surrender(p);
+      case 'appeal': return this.appeal(p, msg.text);
+      case 'judge': return this.judge(p, msg.accept);
       case 'chat': return this.chat(p, msg.text);
       default: return;
     }
@@ -197,6 +220,7 @@ export class Game {
       turnTime: clampInt(s.turnTime, LIMITS.minTurnTime, LIMITS.maxTurnTime, cur.turnTime),
       strictTone: typeof s.strictTone === 'boolean' ? s.strictTone : cur.strictTone,
       challenges: clampInt(s.challenges, 0, LIMITS.maxChallenges, cur.challenges),
+      dictionary: typeof s.dictionary === 'boolean' ? s.dictionary : cur.dictionary,
     };
     this.broadcastRoom();
   }
@@ -238,6 +262,7 @@ export class Game {
     this.phase = 'playing';
     this.chain = [];
     this.used.clear();
+    this.denied.clear();
     this.result = null;
     for (const p of this.players.values()) p.challengesLeft = this.settings.challenges;
     this.setTurn(firstId);
@@ -245,28 +270,95 @@ export class Game {
     this.broadcastRoom();
   }
 
+  /** Lý do không được nối lúc này, null nếu được */
+  private turnBlock(p: Player): string | null {
+    if (this.phase !== 'playing' || this.turnId !== p.id) return 'Chưa đến lượt bạn.';
+    return this.pending ? 'Đang chờ đối thủ duyệt chữ.' : null;
+  }
+
+  private check(text: string): PlayCheck {
+    const prev = this.chain.at(-1)?.text ?? null;
+    const isWord = this.settings.dictionary ? (s: string[]) => this.isWord(s) : undefined;
+    return checkPlay(text, prev, this.used, this.settings.strictTone, isWord);
+  }
+
+  private isWord(syllables: string[]): boolean {
+    return this.dictionary(syllables) || this.learned.has(phraseKey(syllables, true));
+  }
+
   private play(p: Player, raw: unknown) {
     const text = String(raw ?? '').slice(0, LIMITS.phraseLength);
-    if (this.phase !== 'playing' || this.turnId !== p.id) {
-      this.transport.send(p.id, { t: 'rejected', text, reason: 'Chưa đến lượt bạn.' });
-      return;
-    }
-    const prev = this.chain.at(-1)?.text ?? null;
-    const r = checkPlay(text, prev, this.used, this.settings.strictTone);
-    if (!r.ok) {
-      this.transport.send(p.id, { t: 'rejected', text, reason: r.reason });
-      return;
-    }
-    this.chain.push({ text: r.phrase, by: p.id });
-    this.used.add(r.key);
-    this.setTurn(this.opponentOf(p.id)!.id);
+    const block = this.turnBlock(p);
+    if (block) return this.transport.send(p.id, { t: 'rejected', text, reason: block });
+    const r = this.check(text);
+    if (r.ok) return this.accept(p.id, r.phrase, r.key);
+    this.transport.send(p.id, { t: 'rejected', text, reason: r.reason, appealable: this.canAppeal(r) });
+  }
+
+  private canAppeal(r: PlayCheck): boolean {
+    return !r.ok && !!r.appeal && !this.denied.has(r.appeal.key);
+  }
+
+  /** Ghi nhận chữ hợp lệ và chuyển lượt */
+  private accept(id: string, phrase: string, key: string) {
+    this.chain.push({ text: phrase, by: id });
+    this.used.add(key);
+    this.setTurn(this.opponentOf(id)!.id);
     this.broadcastRoom();
+  }
+
+  // ───────── Nhờ duyệt chữ không có trong từ điển ─────────
+
+  private appeal(p: Player, raw: unknown) {
+    const text = String(raw ?? '').slice(0, LIMITS.phraseLength);
+    if (this.turnBlock(p)) return;
+    const r = this.check(text);
+    if (r.ok || !r.appeal) return;
+    if (this.denied.has(r.appeal.key)) {
+      this.transport.send(p.id, { t: 'rejected', text, reason: 'Đối thủ đã không duyệt chữ này rồi.' });
+      return;
+    }
+    const now = Date.now();
+    this.clearTurnTimer();
+    this.pending = { by: p.id, ...r.appeal, remaining: this.endsAt - now, endsAt: now + LIMITS.appealTime };
+    this.appealTimer = setTimeout(() => this.resolveAppeal(false), LIMITS.appealTime);
+    this.chatAll({ kind: 'system', text: `${p.name} nhờ duyệt chữ "${r.appeal.phrase}".` });
+    this.broadcastRoom();
+  }
+
+  private judge(p: Player, accept: unknown) {
+    if (!this.pending || this.pending.by === p.id) return;
+    this.resolveAppeal(accept === true);
+  }
+
+  private resolveAppeal(accepted: boolean) {
+    const a = this.pending;
+    if (!a) return;
+    this.clearAppeal();
+    const name = this.players.get(a.by)?.name;
+    if (accepted) {
+      this.learned.add(phraseKey(splitPhrase(a.phrase), true));
+      this.chatAll({ kind: 'system', text: `✔ "${a.phrase}" được công nhận có nghĩa.` });
+      this.accept(a.by, a.phrase, a.key);
+      return;
+    }
+    this.denied.add(a.key);
+    this.chatAll({ kind: 'system', text: `✘ "${a.phrase}" không được công nhận — ${name} phải nối chữ khác.` });
+    this.setTurn(a.by, Math.max(a.remaining, LIMITS.minResumeTime));
+    this.broadcastRoom();
+    this.transport.send(a.by, { t: 'rejected', text: a.phrase, reason: `"${a.phrase}" không được công nhận.` });
+  }
+
+  private clearAppeal() {
+    if (this.appealTimer) clearTimeout(this.appealTimer);
+    this.appealTimer = null;
+    this.pending = null;
   }
 
   /** Người đang tới lượt bác bỏ chữ vừa rồi của đối thủ → đối thủ phải nối lại */
   private challenge(p: Player) {
     const last = this.chain.at(-1);
-    if (this.phase !== 'playing' || this.turnId !== p.id || !last || last.by === p.id) return;
+    if (this.turnBlock(p) || !last || last.by === p.id) return;
     if (p.challengesLeft <= 0) {
       this.transport.send(p.id, { t: 'rejected', text: '', reason: 'Bạn đã hết lượt bác bỏ trong ván này.' });
       return;
@@ -284,9 +376,13 @@ export class Game {
     this.endRound(p.id, 'surrender');
   }
 
-  private setTurn(id: string) {
+  /** Thời gian một lượt; người ra chữ đầu tiên được cộng thêm */
+  private turnMs(): number {
+    return this.settings.turnTime * 1000 + (this.chain.length === 0 ? LIMITS.firstTurnBonus : 0);
+  }
+
+  private setTurn(id: string, ms = this.turnMs()) {
     this.clearTurnTimer();
-    const ms = this.settings.turnTime * 1000 + (this.chain.length === 0 ? LIMITS.firstTurnBonus : 0);
     this.turnId = id;
     this.endsAt = Date.now() + ms;
     this.turnTimer = setTimeout(() => this.onTimeout(), ms);
@@ -326,6 +422,7 @@ export class Game {
 
   private stopTurn() {
     this.clearTurnTimer();
+    this.clearAppeal();
     this.turnId = null;
     this.endsAt = 0;
   }
@@ -356,6 +453,7 @@ export class Game {
       endsAt: this.endsAt,
       now: Date.now(),
       result: this.result,
+      appeal: this.pending && { by: this.pending.by, text: this.pending.phrase, endsAt: this.pending.endsAt },
     };
   }
 

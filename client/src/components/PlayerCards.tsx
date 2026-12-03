@@ -22,7 +22,7 @@ function Card({ p, room, you, offset }: Props & { p: PlayerView }) {
         <span className="pcard-sub">{p.connected ? statusText(room, p) : 'mất kết nối…'}</span>
       </span>
       <span className="pcard-score">{p.score}</span>
-      {active && room.endsAt > 0 && (
+      {active && room.endsAt > 0 && !room.appeal && (
         <span className="pcard-timer">⏱ <Countdown endsAt={room.endsAt} offset={offset} tick={p.id === you} /></span>
       )}
     </div>

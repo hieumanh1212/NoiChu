@@ -78,14 +78,29 @@ export const PHRASE_SIZE = 2;
 
 export type PlayCheck =
   | { ok: true; phrase: string; key: string }
-  | { ok: false; reason: string };
+  /** appeal: chữ đúng luật nhưng không có trong từ điển → có thể nhờ đối thủ duyệt */
+  | { ok: false; reason: string; appeal?: { phrase: string; key: string } };
 
 /**
  * Kiểm tra một lượt nối.
  * @param prev cụm từ trước đó (null nếu đây là chữ mở đầu)
  * @param used khóa các cụm đã dùng trong ván (theo phraseKey)
+ * @param isWord kiểm tra cụm có nghĩa (từ điển); bỏ trống = không kiểm tra
  */
-export function checkPlay(text: string, prev: string | null, used: Set<string>, strict: boolean): PlayCheck {
+export function checkPlay(
+  text: string,
+  prev: string | null,
+  used: Set<string>,
+  strict: boolean,
+  isWord?: (syllables: string[]) => boolean,
+): PlayCheck {
+  const r = checkRules(text, prev, used, strict);
+  if (!r.ok || !isWord || isWord(splitPhrase(r.phrase))) return r;
+  return { ok: false, reason: `"${r.phrase}" không có trong từ điển.`, appeal: { phrase: r.phrase, key: r.key } };
+}
+
+/** Kiểm tra luật nối (số tiếng, chữ cái, tiếng nối, trùng lặp) — chưa xét nghĩa */
+function checkRules(text: string, prev: string | null, used: Set<string>, strict: boolean): PlayCheck {
   const syls = splitPhrase(text);
   if (syls.length !== PHRASE_SIZE) return { ok: false, reason: 'Phải gồm đúng 2 tiếng, ví dụ "mưa rào".' };
   if (!syls.every(isValidSyllable)) return { ok: false, reason: 'Chữ không hợp lệ, chỉ dùng chữ cái tiếng Việt.' };
