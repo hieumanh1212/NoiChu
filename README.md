@@ -1,0 +1,94 @@
+# 🔗 Nối Chữ
+
+Game nối chữ tiếng Việt chơi online tay đôi trên trình duyệt:
+
+```
+trời mưa → mưa rào → rào chắn → chắn gió → …
+```
+
+Không cần đăng ký. Tạo phòng xong gửi link cho bạn là chơi được.
+
+- **Frontend:** React + Vite + TypeScript, host miễn phí trên **GitHub Pages**
+- **Server realtime:** Cloudflare Workers + Durable Objects (WebSocket), dùng **gói Free**
+- **Chi phí: 0đ**
+
+## Luật chơi
+
+- Mỗi phòng có **2 người**. Mỗi lượt nhập một cụm **2 tiếng**, tiếng đầu phải là tiếng cuối của cụm trước.
+- Chỉ cần gõ tiếng thứ hai, tiếng đầu được điền sẵn. Gõ cả cụm cũng được.
+- Không được dùng lại cụm đã có trong ván.
+- Hết giờ mà chưa nối được, hoặc bấm **Chịu thua**, là thua ván. Đối thủ được 1 điểm.
+- **Bác bỏ:** thấy đối thủ bịa chữ thì bấm *Bác bỏ* trong lượt của mình. Đối thủ phải nối lại bằng chữ khác. Mỗi ván có giới hạn số lần bác bỏ.
+- Người thua ván trước ra chữ đầu ở ván sau. Người ra chữ đầu được thêm 10 giây. Có nút 🎲 để lấy chữ mở đầu ngẫu nhiên.
+
+Chủ phòng chỉnh được trong phòng chờ:
+
+| Cài đặt | Mặc định |
+|---|---|
+| Thời gian mỗi lượt (10–60 giây) | 20 giây |
+| Số lần bác bỏ mỗi ván (0–5) | 2 |
+| Phải khớp cả dấu ("mưa" không nối được "múa…") | Bật |
+
+Server tự kiểm tra: đúng 2 tiếng, chỉ dùng chữ cái tiếng Việt, khớp tiếng nối, không trùng. Kiểu bỏ dấu cũ và mới đều được tính là một ("hoà" = "hòa").
+
+Ngoài ra còn có chat, âm thanh, và chơi được trên điện thoại. Rớt mạng hoặc tải lại trang trong vòng 30 giây thì vẫn giữ nguyên ván.
+
+## Cấu trúc
+
+```
+noi-chu/
+├── client/          React app (giao diện)
+│   └── src/
+│       ├── components/   Home, Lobby, PlayerCards, ChainView, PlayPanel, RoundEnd, Chat
+│       └── lib/          kết nối WebSocket, state game, âm thanh
+├── server/          Cloudflare Worker
+│   └── src/
+│       ├── index.ts      Worker + Durable Object "Room" (mỗi phòng 1 instance)
+│       └── game.ts       toàn bộ luật chơi (thuần TypeScript, có test)
+├── shared/          dùng chung 2 bên
+│   ├── protocol.ts       giao thức client ↔ server, cài đặt mặc định
+│   ├── text.ts           tách tiếng, so khớp dấu, kiểm tra lượt nối
+│   └── starters.ts       cụm mở đầu ngẫu nhiên
+└── tests/           unit test (Vitest)
+```
+
+## Chạy trên máy
+
+Cần **Node.js 20+**.
+
+```bash
+npm install
+npm run dev
+```
+
+- Giao diện: http://localhost:5173
+- Server: http://localhost:8787
+
+Để thử 2 người trên cùng một máy, mở 2 tab (mỗi tab là một người chơi). Các máy dùng chung Wi-Fi có thể vào `http://<IP-máy-bạn>:5173`.
+
+```bash
+npm test                 # unit test
+npm run typecheck        # kiểm tra kiểu TypeScript
+```
+
+## Đưa lên mạng (miễn phí)
+
+Các bước giống hệt dự án `ve-doan`:
+
+1. **Server:** `cd server && npx wrangler login && npx wrangler deploy` → được địa chỉ `https://noi-chu-server.<ten-ban>.workers.dev`.
+2. **GitHub:** tạo repo Public `noi-chu`, push code lên.
+3. **GitHub Pages:** Settings → Pages → Source = **GitHub Actions**. Thêm biến `VITE_SERVER_URL` = `wss://noi-chu-server.<ten-ban>.workers.dev` trong Settings → Secrets and variables → Actions → Variables. Sau đó chạy workflow *"Deploy client lên GitHub Pages"*.
+4. (Tùy chọn) Thêm secret `CLOUDFLARE_API_TOKEN` để server tự deploy khi push.
+5. (Tùy chọn) Đặt `ALLOWED_ORIGINS` trong [server/wrangler.jsonc](server/wrangler.jsonc) để chỉ trang của bạn kết nối được.
+
+Server tự đóng phòng sau 30 phút không ai thao tác để tiết kiệm hạn mức gói Free.
+
+## Tùy biến nhanh
+
+| Muốn đổi | Sửa ở đâu |
+|---|---|
+| Cụm mở đầu ngẫu nhiên | `shared/starters.ts` |
+| Thời gian mặc định, số lần bác bỏ, thời gian chờ kết nối lại | `DEFAULT_SETTINGS`, `LIMITS` trong `shared/protocol.ts` |
+| Cách kiểm tra lượt nối | `checkPlay()` trong `shared/text.ts` |
+| Cách tính điểm | `endRound()` / `awardWin()` trong `server/src/game.ts` |
+| Màu sắc giao diện | biến CSS trong `:root` của `client/src/styles.css` |
